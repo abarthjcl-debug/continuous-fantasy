@@ -143,14 +143,48 @@ def make_pick(league_id: str, body: PickIn):
     return {"status": draft.status, "on_clock": draft.on_clock, "rosters": draft.rosters()}
 
 
+class PeriodStandingsIn(BaseModel):
+    date_from: str
+    date_to: str
+
+
 @app.post("/leagues/{league_id}/standings")
-def standings(league_id: str, body: StandingsIn):
+def standings(league_id: str, body: PeriodStandingsIn):
+    """Standings from the actual draft rosters scored over a real period.
+
+    Reuses the backtest pipeline: fetch real stat lines for the period,
+    sum fantasy points per roster, normalize within the league.
+    """
     if league_id not in leagues:
         _404("league")
-    z = league_period_scores(body.team_points)
+    draft = drafts.get(league_id) or _404("draft")
+    from continuous_fantasy_scoring.backtest import fetch_stat_lines
+    from continuous_fantasy_scoring.jobs import league_period_scores, team_raw_points
+
+    try:
+        adapter, lines = fetch_stat_lines(body.date_from, body.date_to)
+    except Exception as exc:
+        raise HTTPException(502, f"data fetch failed: {exc}") from exc
+    rosters = draft.rosters()
+    roster_map = {pid: team for team, players in rosters.items() for pid in players}
+    points = team_raw_points(roster_map, lines, adapter.points)
+    for team in draft.team_ids:
+        points.setdefault(team, 0.0)
+    z = league_period_scores(points)
+    names = {str(l.player_external_id): l.raw_stats.get("player_name", "")
+             for l in lines}
     return {
-        team: {"raw_points": pts, "z_score": z[team], "percentile": percentile_display(z[team])}
-        for team, pts in body.team_points.items()
+        "period": f"{body.date_from}..{body.date_to}",
+        "stat_lines": len(lines),
+        "standings": {
+            team: {
+                "raw_points": round(points[team], 1),
+                "z_score": round(z[team], 3),
+                "percentile": round(percentile_display(z[team]), 1),
+                "roster": [names.get(pid, pid) for pid in rosters[team]],
+            }
+            for team in draft.team_ids
+        },
     }
 
 
