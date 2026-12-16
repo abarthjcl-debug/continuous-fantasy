@@ -132,15 +132,32 @@ def start_draft(league_id: str, body: DraftIn):
     return {"status": draft.status, "on_clock": draft.on_clock, "order": draft.order}
 
 
+def _canonical_player_id(raw: str) -> str:
+    """Resolve a pick to one canonical ID so the same player cannot be
+    drafted twice under different spellings (name vs ID, case, spacing)."""
+    key = " ".join(raw.strip().lower().split())
+    for pid, name, _team, _pos in DEMO_PLAYERS:
+        if key in (pid.lower(), name.lower()):
+            return pid
+    return key
+
+
 @app.post("/leagues/{league_id}/draft/pick")
 def make_pick(league_id: str, body: PickIn):
     draft = drafts.get(league_id) or _404("draft")
+    player_id = _canonical_player_id(body.player_id)
+    if player_id in draft.drafted:
+        owner = next(
+            (t for t, r in draft.rosters().items() if player_id in r), "another team"
+        )
+        raise HTTPException(409, f"player {player_id} already drafted by {owner}")
     try:
-        draft.pick(body.team_id, body.player_id)
+        draft.pick(body.team_id, player_id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
     _persist()
-    return {"status": draft.status, "on_clock": draft.on_clock, "rosters": draft.rosters()}
+    return {"status": draft.status, "on_clock": draft.on_clock,
+            "drafted": sorted(draft.drafted), "rosters": draft.rosters()}
 
 
 class PeriodStandingsIn(BaseModel):
@@ -155,33 +172,52 @@ def standings(league_id: str, body: PeriodStandingsIn):
     Reuses the backtest pipeline: fetch real stat lines for the period,
     sum fantasy points per roster, normalize within the league.
     """
-    if league_id not in leagues:
-        _404("league")
+    league = leagues.get(league_id) or _404("league")
+    if league["sport"] != "nba":
+        raise HTTPException(
+            422,
+            f"real-game standings are NBA-only for now; "
+            f"{league['sport'].upper()} has no live stat source wired up yet",
+        )
+    from datetime import date
+
+    try:
+        start, end = date.fromisoformat(body.date_from), date.fromisoformat(body.date_to)
+    except ValueError as exc:
+        raise HTTPException(422, "dates must be YYYY-MM-DD") from exc
+    if end < start:
+        raise HTTPException(422, "date_to is before date_from")
+    if (end - start).days > 366:
+        raise HTTPException(422, "period is longer than a year")
     draft = drafts.get(league_id) or _404("draft")
     from continuous_fantasy_scoring.backtest import fetch_stat_lines
-    from continuous_fantasy_scoring.jobs import league_period_scores, team_raw_points
+    from continuous_fantasy_scoring.jobs import (
+        league_period_scores,
+        roster_period_breakdown,
+    )
 
     try:
         adapter, lines = fetch_stat_lines(body.date_from, body.date_to)
     except Exception as exc:
         raise HTTPException(502, f"data fetch failed: {exc}") from exc
-    rosters = draft.rosters()
-    roster_map = {pid: team for team, players in rosters.items() for pid in players}
-    points = team_raw_points(roster_map, lines, adapter.points)
-    for team in draft.team_ids:
-        points.setdefault(team, 0.0)
+    rosters = {team: draft.rosters().get(team, []) for team in draft.team_ids}
+    breakdown = roster_period_breakdown(rosters, lines, adapter.points)
+    points = {team: breakdown[team]["raw_points"] for team in draft.team_ids}
     z = league_period_scores(points)
-    names = {str(l.player_external_id): l.raw_stats.get("player_name", "")
-             for l in lines}
     return {
         "period": f"{body.date_from}..{body.date_to}",
         "stat_lines": len(lines),
         "standings": {
             team: {
-                "raw_points": round(points[team], 1),
+                "raw_points": points[team],
                 "z_score": round(z[team], 3),
                 "percentile": round(percentile_display(z[team]), 1),
-                "roster": [names.get(pid, pid) for pid in rosters[team]],
+                "roster": [
+                    r["name"] or r["player_id"]
+                    for r in breakdown[team]["players"]
+                ],
+                "players": breakdown[team]["players"],
+                "unmatched_player_ids": breakdown[team]["unmatched_player_ids"],
             }
             for team in draft.team_ids
         },
