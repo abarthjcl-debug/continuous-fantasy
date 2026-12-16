@@ -17,6 +17,7 @@ sys.path.insert(
 )
 
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from continuous_fantasy_scoring.draft import Draft
@@ -54,6 +55,13 @@ class PickIn(BaseModel):
 
 class StandingsIn(BaseModel):
     team_points: dict[str, float]
+
+
+@app.get("/")
+def index():
+    return FileResponse(
+        os.path.join(os.path.dirname(__file__), "..", "web", "index.html")
+    )
 
 
 @app.get("/health")
