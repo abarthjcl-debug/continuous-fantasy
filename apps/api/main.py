@@ -10,6 +10,7 @@ from __future__ import annotations
 import itertools
 import os
 import sys
+import unicodedata
 
 sys.path.insert(
     0,
@@ -132,13 +133,25 @@ def start_draft(league_id: str, body: DraftIn):
     return {"status": draft.status, "on_clock": draft.on_clock, "order": draft.order}
 
 
+def _fold(text: str) -> str:
+    """Lowercase, strip accents, collapse spacing: 'LeBron  James' -> 'lebron james'."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    plain = "".join(c for c in decomposed if not unicodedata.combining(c))
+    return " ".join(plain.strip().lower().split())
+
+
 def _canonical_player_id(raw: str) -> str:
     """Resolve a pick to one canonical ID so the same player cannot be
-    drafted twice under different spellings (name vs ID, case, spacing)."""
-    key = " ".join(raw.strip().lower().split())
+    drafted twice under different spellings (name vs ID, case, accents).
+    Accepts full name, last name, or unambiguous partial name."""
+    key = _fold(raw)
     for pid, name, _team, _pos in DEMO_PLAYERS:
-        if key in (pid.lower(), name.lower()):
+        if key in (pid.lower(), _fold(name)):
             return pid
+    matches = [pid for pid, name, _t, _p in DEMO_PLAYERS
+               if key and key in _fold(name)]
+    if len(matches) == 1:
+        return matches[0]
     return key
 
 
