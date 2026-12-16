@@ -26,9 +26,16 @@ services:
     volumes:
       - redisdata:/data
 
-  # web / api / scoring-worker services join this file when those apps are
-  # scaffolded (build order step 4). Scoring math runs standalone until then:
-  #   cd services/scoring && python3 -m unittest discover -s tests
+  scoring-worker:
+    build: ./services/scoring
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fantasy}:${POSTGRES_PASSWORD:-fantasy}@postgres:5432/${POSTGRES_DB:-continuous_fantasy}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    profiles: ["jobs"]  # run on demand: docker compose --profile jobs run scoring-worker 2026-12-15:2026-12-15
+
+  # web / api services join this file when those apps are scaffolded.
 
 volumes:
   pgdata:
