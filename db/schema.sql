@@ -125,3 +125,11 @@ CREATE TABLE stat_lines (
     fetched_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (sport, player_external_id, period_id)
 );
+
+-- API state persistence (leagues/teams/drafts JSON) until full relational
+-- mapping lands; survives API container restarts.
+CREATE TABLE app_state (
+    key        TEXT PRIMARY KEY,
+    value      JSONB NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
