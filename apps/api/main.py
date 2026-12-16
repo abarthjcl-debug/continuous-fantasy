@@ -1,0 +1,117 @@
+"""Continuous Fantasy API (FastAPI).
+
+v1 surface: health, leagues, teams, snake draft, standings.
+State is in-process for now; Postgres persistence lands with the Mac stack
+bring-up (schema in db/schema.sql already covers these entities).
+"""
+
+from __future__ import annotations
+
+import itertools
+import os
+import sys
+
+sys.path.insert(
+    0,
+    os.path.join(os.path.dirname(__file__), "..", "..", "services", "scoring", "src"),
+)
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from continuous_fantasy_scoring.draft import Draft
+from continuous_fantasy_scoring.jobs import league_period_scores
+from continuous_fantasy_scoring.normalization import percentile_display
+
+app = FastAPI(title="Continuous Fantasy")
+
+_ids = itertools.count(1)
+leagues: dict[str, dict] = {}
+drafts: dict[str, Draft] = {}
+
+
+class LeagueIn(BaseModel):
+    name: str
+    sport: str  # nba | nfl | mls
+    mode: str = "continuous"  # continuous | running_period
+    period_start: str | None = None
+    period_end: str | None = None
+
+
+class TeamIn(BaseModel):
+    name: str
+    user_id: str
+
+
+class DraftIn(BaseModel):
+    rounds: int = 13
+
+
+class PickIn(BaseModel):
+    team_id: str
+    player_id: str
+
+
+class StandingsIn(BaseModel):
+    team_points: dict[str, float]
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+@app.post("/leagues")
+def create_league(body: LeagueIn):
+    if body.sport not in ("nba", "nfl", "mls"):
+        raise HTTPException(422, "sport must be nba, nfl, or mls")
+    if body.mode == "running_period" and not (body.period_start and body.period_end):
+        raise HTTPException(422, "running_period leagues need period bounds")
+    league_id = str(next(_ids))
+    leagues[league_id] = {**body.model_dump(), "id": league_id, "teams": {}}
+    return leagues[league_id]
+
+
+@app.post("/leagues/{league_id}/teams")
+def add_team(league_id: str, body: TeamIn):
+    league = leagues.get(league_id) or _404("league")
+    team_id = str(next(_ids))
+    league["teams"][team_id] = {"id": team_id, **body.model_dump()}
+    return league["teams"][team_id]
+
+
+@app.post("/leagues/{league_id}/draft")
+def start_draft(league_id: str, body: DraftIn):
+    league = leagues.get(league_id) or _404("league")
+    team_ids = list(league["teams"])
+    if len(team_ids) < 2:
+        raise HTTPException(422, "need at least 2 teams to draft")
+    draft = Draft(team_ids=team_ids, rounds=body.rounds)
+    draft.start()
+    drafts[league_id] = draft
+    return {"status": draft.status, "on_clock": draft.on_clock, "order": draft.order}
+
+
+@app.post("/leagues/{league_id}/draft/pick")
+def make_pick(league_id: str, body: PickIn):
+    draft = drafts.get(league_id) or _404("draft")
+    try:
+        draft.pick(body.team_id, body.player_id)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"status": draft.status, "on_clock": draft.on_clock, "rosters": draft.rosters()}
+
+
+@app.post("/leagues/{league_id}/standings")
+def standings(league_id: str, body: StandingsIn):
+    if league_id not in leagues:
+        _404("league")
+    z = league_period_scores(body.team_points)
+    return {
+        team: {"raw_points": pts, "z_score": z[team], "percentile": percentile_display(z[team])}
+        for team, pts in body.team_points.items()
+    }
+
+
+def _404(what: str):
+    raise HTTPException(404, f"{what} not found")
