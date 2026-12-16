@@ -20,6 +20,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
+from apps.api.store import Store
 from continuous_fantasy_scoring.draft import Draft
 from continuous_fantasy_scoring.trades import Trade, execute_trade, validate_trade
 from continuous_fantasy_scoring.jobs import league_period_scores
@@ -28,8 +29,27 @@ from continuous_fantasy_scoring.normalization import percentile_display
 app = FastAPI(title="Continuous Fantasy")
 
 _ids = itertools.count(1)
-leagues: dict[str, dict] = {}
+store = Store()
+leagues: dict[str, dict] = store.load("leagues")
 drafts: dict[str, Draft] = {}
+
+
+def _persist() -> None:
+    store.save("leagues", leagues)
+    store.save("drafts", {
+        lid: {"team_ids": d.team_ids, "rounds": d.rounds, "status": d.status,
+              "picks": d.picks, "keepers": d.keepers}
+        for lid, d in drafts.items()
+    })
+
+
+for _lid, _d in store.load("drafts").items():
+    _draft = Draft(team_ids=_d["team_ids"], rounds=_d["rounds"],
+                   status=_d["status"], keepers=_d.get("keepers", {}))
+    _draft.picks = [tuple(p) for p in _d.get("picks", [])]
+    drafts[_lid] = _draft
+if leagues:
+    _ids = itertools.count(max(int(i) for i in leagues) + 100)
 
 
 class LeagueIn(BaseModel):
@@ -85,6 +105,7 @@ def create_league(body: LeagueIn):
         raise HTTPException(422, "running_period leagues need period bounds")
     league_id = str(next(_ids))
     leagues[league_id] = {**body.model_dump(), "id": league_id, "teams": {}}
+    _persist()
     return leagues[league_id]
 
 
@@ -93,6 +114,7 @@ def add_team(league_id: str, body: TeamIn):
     league = leagues.get(league_id) or _404("league")
     team_id = str(next(_ids))
     league["teams"][team_id] = {"id": team_id, **body.model_dump()}
+    _persist()
     return league["teams"][team_id]
 
 
@@ -105,6 +127,7 @@ def start_draft(league_id: str, body: DraftIn):
     draft = Draft(team_ids=team_ids, rounds=body.rounds)
     draft.start()
     drafts[league_id] = draft
+    _persist()
     return {"status": draft.status, "on_clock": draft.on_clock, "order": draft.order}
 
 
@@ -115,6 +138,7 @@ def make_pick(league_id: str, body: PickIn):
         draft.pick(body.team_id, body.player_id)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
+    _persist()
     return {"status": draft.status, "on_clock": draft.on_clock, "rosters": draft.rosters()}
 
 
@@ -160,4 +184,5 @@ def propose_trade(league_id: str, body: TradeIn):
     }
     draft.picks = []
     draft.status = "complete"
+    _persist()
     return {"status": trade.status, "rosters": draft.rosters()}
