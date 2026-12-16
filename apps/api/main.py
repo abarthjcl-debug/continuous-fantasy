@@ -186,3 +186,43 @@ def propose_trade(league_id: str, body: TradeIn):
     draft.status = "complete"
     _persist()
     return {"status": trade.status, "rosters": draft.rosters()}
+
+
+DEMO_PLAYERS = [
+    ("2544", "LeBron James", "LAL", ["F"]), ("201939", "Stephen Curry", "GSW", ["G"]),
+    ("203507", "Giannis Antetokounmpo", "MIL", ["F"]), ("1629029", "Luka Doncic", "LAL", ["G"]),
+    ("1628369", "Jayson Tatum", "BOS", ["F"]), ("203954", "Joel Embiid", "PHI", ["C"]),
+    ("1627759", "Jaylen Brown", "BOS", ["G", "F"]), ("1641705", "Victor Wembanyama", "SAS", ["C"]),
+    ("1628983", "Shai Gilgeous-Alexander", "OKC", ["G"]), ("203999", "Nikola Jokic", "DEN", ["C"]),
+    ("1629637", "Ja Morant", "MEM", ["G"]), ("1628378", "Donovan Mitchell", "CLE", ["G"]),
+]
+
+
+@app.get("/players")
+def list_players(sport: str = "nba", q: str = ""):
+    """Player pool from ingestion (players table); demo seed until first ingest."""
+    players = []
+    dsn = os.environ.get("DATABASE_URL")
+    if dsn:
+        try:
+            import psycopg
+
+            with psycopg.connect(dsn) as conn, conn.cursor() as cur:
+                cur.execute(
+                    "SELECT external_id, name, team, positions FROM players "
+                    "WHERE sport = %s AND name ILIKE %s ORDER BY name LIMIT 100",
+                    (sport, f"%{q}%"),
+                )
+                players = [
+                    {"external_id": r[0], "name": r[1], "team": r[2], "positions": r[3]}
+                    for r in cur.fetchall()
+                ]
+        except Exception:
+            players = []
+    if not players:
+        players = [
+            {"external_id": pid, "name": name, "team": team, "positions": pos}
+            for pid, name, team, pos in DEMO_PLAYERS
+            if q.lower() in name.lower()
+        ]
+    return {"sport": sport, "players": players}
