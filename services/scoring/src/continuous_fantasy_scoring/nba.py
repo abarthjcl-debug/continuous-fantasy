@@ -56,14 +56,26 @@ class NBAAdapter:
         return static_players.get_active_players()
 
     def _fetch_player_game_logs(self, date_from: str, date_to: str) -> list[dict[str, Any]]:
+        from datetime import date
+
         from nba_api.stats.endpoints import playergamelogs
 
-        logs = playergamelogs.PlayerGameLogs(
-            season_nullable=self.season,
-            date_from_nullable=date_from,
-            date_to_nullable=date_to,
-        )
-        return logs.get_data_frames()[0].to_dict("records")
+        def fmt(iso: str) -> str:  # stats.nba.com wants MM/DD/YYYY
+            return date.fromisoformat(iso).strftime("%m/%d/%Y")
+
+        last_exc: Exception | None = None
+        for _ in range(3):  # stats.nba.com is flaky; retry timeouts
+            try:
+                logs = playergamelogs.PlayerGameLogs(
+                    season_nullable=self.season,
+                    date_from_nullable=fmt(date_from),
+                    date_to_nullable=fmt(date_to),
+                    timeout=60,
+                )
+                return logs.get_data_frames()[0].to_dict("records")
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        raise last_exc
 
     # --- adapter interface ---
     def list_players(self, payload: list[dict[str, Any]] | None = None) -> list[Player]:
@@ -114,5 +126,6 @@ class NBAAdapter:
             if column in row
         }
         raw["game_id"] = str(row.get("GAME_ID", ""))
-        raw["game_date"] = str(row.get("GAME_DATE", ""))
+        raw["game_date"] = str(row.get("GAME_DATE", ""))[:10]
+        raw["player_name"] = str(row.get("PLAYER_NAME", ""))
         return StatLine(player_external_id=str(row["PLAYER_ID"]), raw_stats=raw)
