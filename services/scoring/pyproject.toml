@@ -7,7 +7,7 @@ name = "continuous-fantasy-scoring"
 version = "0.1.0"
 description = "Cross-league scoring normalization and sport data ingestion"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["nba_api>=1.4"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
