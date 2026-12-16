@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Continuous Fantasy</title>
+<style>
+  body { font-family: -apple-system, system-ui, sans-serif; margin: 2rem auto; max-width: 880px; padding: 0 1rem; color: #111; }
+  h1 { font-size: 1.6rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+  .card { border: 1px solid #ddd; border-radius: 10px; padding: 1rem; margin: 1rem 0; }
+  label { display: block; font-size: .85rem; color: #555; margin-top: .6rem; }
+  input, select { padding: .45rem; border: 1px solid #bbb; border-radius: 6px; width: 100%; box-sizing: border-box; }
+  button { margin-top: .8rem; padding: .5rem 1rem; border: 0; border-radius: 6px; background: #111; color: #fff; cursor: pointer; }
+  button:disabled { background: #999; }
+  table { width: 100%; border-collapse: collapse; margin-top: .6rem; }
+  th, td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid #eee; font-size: .92rem; }
+  .muted { color: #777; font-size: .88rem; }
+  .onclock { font-weight: 700; }
+  #log { white-space: pre-wrap; font-family: ui-monospace, monospace; font-size: .8rem; background: #f7f7f7; border-radius: 8px; padding: .8rem; max-height: 220px; overflow: auto; }
+</style>
+</head>
+<body>
+<h1>Continuous Fantasy</h1>
+<p class="muted">Cross-sport leagues, continuous or running-period, normalized scoring.
+API status: <span id="health">checking…</span> · <a href="/docs">API docs</a></p>
+
+<div class="card">
+  <h2>1. Create a league</h2>
+  <label>Name <input id="leagueName" value="Test League"></label>
+  <label>Sport
+    <select id="leagueSport"><option>nba</option><option>nfl</option><option>mls</option></select>
+  </label>
+  <label>Mode
+    <select id="leagueMode"><option value="continuous">Continuous</option>
+    <option value="running_period">Running period</option></select>
+  </label>
+  <div id="periodFields" style="display:none">
+    <label>Period start <input id="periodStart" type="date"></label>
+    <label>Period end <input id="periodEnd" type="date"></label>
+  </div>
+  <button id="createLeague">Create league</button>
+  <p class="muted" id="leagueInfo"></p>
+</div>
+
+<div class="card">
+  <h2>2. Add teams</h2>
+  <label>Team name <input id="teamName" placeholder="e.g. Andrew's Team"></label>
+  <button id="addTeam" disabled>Add team</button>
+  <table id="teamsTable"><thead><tr><th>Team</th><th>ID</th></tr></thead><tbody></tbody></table>
+</div>
+
+<div class="card">
+  <h2>3. Draft</h2>
+  <label>Rounds <input id="rounds" type="number" value="3" min="1" max="30"></label>
+  <button id="startDraft" disabled>Start snake draft</button>
+  <p id="draftInfo" class="muted"></p>
+  <label>Player ID <input id="playerId" placeholder="e.g. lebron-james"></label>
+  <button id="makePick" disabled>Pick for team on the clock</button>
+  <table id="rostersTable"><thead><tr><th>Team</th><th>Roster</th></tr></thead><tbody></tbody></table>
+</div>
+
+<div class="card">
+  <h2>4. Standings (raw points → z-score → percentile)</h2>
+  <p class="muted">Enter this period's raw points per team; normalization happens server-side.</p>
+  <div id="pointsInputs"></div>
+  <button id="calcStandings" disabled>Calculate standings</button>
+  <table id="standingsTable"><thead><tr><th>Team</th><th>Raw points</th><th>z-score</th><th>Percentile</th></tr></thead><tbody></tbody></table>
+</div>
+
+<h2>API log</h2>
+<div id="log"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+let leagueId = null, teams = {}, onClock = null;
+
+function log(msg) { $("log").textContent += msg + "\n"; $("log").scrollTop = 1e9; }
+async function api(path, body) {
+  const res = await fetch(path, { method: "POST", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify(body) });
+  const data = await res.json();
+  log(`${path} → ${res.status} ${JSON.stringify(data)}`);
+  if (!res.ok) throw new Error(data.detail || res.status);
+  return data;
+}
+
+fetch("/health").then(r => r.json()).then(d => $("health").textContent = d.ok ? "online" : "down")
+  .catch(() => $("health").textContent = "unreachable");
+
+$("leagueMode").onchange = e =>
+  $("periodFields").style.display = e.target.value === "running_period" ? "" : "none";
+
+$("createLeague").onclick = async () => {
+  const body = { name: $("leagueName").value, sport: $("leagueSport").value, mode: $("leagueMode").value };
+  if (body.mode === "running_period") {
+    body.period_start = $("periodStart").value; body.period_end = $("periodEnd").value;
+  }
+  const league = await api("/leagues", body);
+  leagueId = league.id;
+  $("leagueInfo").textContent = `League #${league.id} · ${league.sport.toUpperCase()} · ${league.mode}`;
+  $("addTeam").disabled = false;
+};
+
+$("addTeam").onclick = async () => {
+  const name = $("teamName").value.trim(); if (!name) return;
+  const team = await api(`/leagues/${leagueId}/teams`, { name, user_id: name.toLowerCase().replace(/\s+/g, "-") });
+  teams[team.id] = team.name; $("teamName").value = "";
+  $("teamsTable").querySelector("tbody").innerHTML =
+    Object.entries(teams).map(([id, n]) => `<tr><td>${n}</td><td>${id}</td></tr>`).join("");
+  $("pointsInputs").innerHTML = Object.entries(teams).map(([id, n]) =>
+    `<label>${n} points <input type="number" step="any" data-team="${id}" value="100"></label>`).join("");
+  $("startDraft").disabled = Object.keys(teams).length < 2;
+  $("calcStandings").disabled = Object.keys(teams).length < 2;
+};
+
+$("startDraft").onclick = async () => {
+  const d = await api(`/leagues/${leagueId}/draft`, { rounds: Number($("rounds").value) });
+  onClock = d.on_clock;
+  $("draftInfo").innerHTML = `Draft live. On the clock: <span class="onclock">${teams[onClock]}</span>`;
+  $("makePick").disabled = false;
+};
+
+$("makePick").onclick = async () => {
+  const player = $("playerId").value.trim(); if (!player) return;
+  const d = await api(`/leagues/${leagueId}/draft/pick`, { team_id: onClock, player_id: player });
+  $("playerId").value = ""; onClock = d.on_clock;
+  $("draftInfo").innerHTML = d.status === "complete" ? "Draft complete."
+    : `On the clock: <span class="onclock">${teams[onClock]}</span>`;
+  $("makePick").disabled = d.status === "complete";
+  $("rostersTable").querySelector("tbody").innerHTML =
+    Object.entries(d.rosters).map(([id, r]) => `<tr><td>${teams[id]}</td><td>${r.join(", ")}</td></tr>`).join("");
+};
+
+$("calcStandings").onclick = async () => {
+  const team_points = {};
+  document.querySelectorAll("#pointsInputs input").forEach(i => team_points[i.dataset.team] = Number(i.value));
+  const s = await api(`/leagues/${leagueId}/standings`, { team_points });
+  const rows = Object.entries(s).sort((a, b) => b[1].z_score - a[1].z_score);
+  $("standingsTable").querySelector("tbody").innerHTML = rows.map(([id, v]) =>
+    `<tr><td>${teams[id]}</td><td>${v.raw_points}</td><td>${v.z_score.toFixed(2)}</td><td>${v.percentile.toFixed(1)}</td></tr>`).join("");
+};
+</script>
+</body>
+</html>
