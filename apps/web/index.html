@@ -68,6 +68,17 @@ API status: <span id="health">checking…</span> · <a href="/docs">API docs</a>
   <table id="standingsTable"><thead><tr><th>Team</th><th>Raw points</th><th>z-score</th><th>Percentile</th></tr></thead><tbody></tbody></table>
 </div>
 
+<div class="card">
+  <h2>5. Backtest on real games</h2>
+  <p class="muted">Auto-drafts an 8-team league from real NBA averages, then replays
+  weekly periods through the normalization pipeline.</p>
+  <label>From <input id="btFrom" type="date" value="2026-11-18"></label>
+  <label>To <input id="btTo" type="date" value="2026-12-15"></label>
+  <button id="runBacktest">Run backtest (takes ~30s, live data)</button>
+  <table id="btTable"><thead><tr><th>Team</th><th>Regularized score</th><th>Roster avg pts</th></tr></thead><tbody></tbody></table>
+  <div id="btPeriods" class="muted"></div>
+</div>
+
 <h2>API log</h2>
 <div id="log"></div>
 
@@ -137,6 +148,19 @@ $("makePick").onclick = async () => {
   $("makePick").disabled = d.status === "complete";
   $("rostersTable").querySelector("tbody").innerHTML =
     Object.entries(d.rosters).map(([id, r]) => `<tr><td>${teams[id]}</td><td>${r.join(", ")}</td></tr>`).join("");
+};
+
+$("runBacktest").onclick = async () => {
+  $("runBacktest").disabled = true; $("runBacktest").textContent = "Fetching real games…";
+  try {
+    const d = await api("/backtest", { date_from: $("btFrom").value, date_to: $("btTo").value });
+    $("btTable").querySelector("tbody").innerHTML = d.standings.map(s =>
+      `<tr><td>${s.team}</td><td>${s.regularized_score}</td><td>${s.roster_avg_points}</td></tr>`).join("");
+    $("btPeriods").innerHTML = d.periods.map(p =>
+      `<p>${p.period}: ` + Object.entries(p.z_scores).map(([t,z]) => `${t} z=${z}`).join(" · ") + "</p>").join("");
+  } finally {
+    $("runBacktest").disabled = false; $("runBacktest").textContent = "Run backtest (takes ~30s, live data)";
+  }
 };
 
 $("calcStandings").onclick = async () => {
