@@ -67,7 +67,7 @@ API status: <span id="health">checking…</span> · <a href="/docs">API docs</a>
   <label>Period from <input id="stFrom" type="date" value="2026-12-09"></label>
   <label>Period to <input id="stTo" type="date" value="2026-12-15"></label>
   <button id="calcStandings">Calculate standings from real games</button>
-  <table id="standingsTable"><thead><tr><th>Team</th><th>Raw points</th><th>z-score</th><th>Percentile</th></tr></thead><tbody></tbody></table>
+  <table id="standingsTable"><thead><tr><th>Team</th><th>Raw points</th><th>z-score</th><th>Percentile</th><th>Roster points (real games)</th></tr></thead><tbody></tbody></table>
 </div>
 
 <div class="card">
@@ -98,10 +98,31 @@ async function api(path, body) {
   return data;
 }
 
+const playerByName = {}, playerNameById = {};
 async function loadPlayers() {
   const d = await (await fetch("/players?sport=nba")).json();
-  $("playerPool").innerHTML = d.players.map(p =>
-    `<option value="${p.external_id}">${p.name} (${p.team} ${p.positions.join("/")})</option>`).join("");
+  for (const p of d.players) {
+    playerByName[p.name.toLowerCase()] = p.external_id;
+    playerNameById[p.external_id] = p.name;
+  }
+  // Search by real name; the pick resolves back to the external ID the
+  // stat source uses, so standings can match drafted players to games.
+  renderPool(d.players);
+}
+let poolPlayers = [];
+function renderPool(players, drafted = new Set()) {
+  poolPlayers = players;
+  // Drafted players leave the pool: nobody can select the same person twice.
+  $("playerPool").innerHTML = players
+    .filter(p => !drafted.has(p.external_id))
+    .map(p => `<option value="${p.name}">${p.team} ${p.positions.join("/")} · #${p.external_id}</option>`)
+    .join("");
+}
+function resolvePlayer(input) {
+  return playerByName[input.toLowerCase()] || input;
+}
+function rosterNames(ids) {
+  return ids.map(id => playerNameById[id] || id).join(", ");
 }
 loadPlayers();
 
@@ -139,14 +160,22 @@ $("startDraft").onclick = async () => {
 };
 
 $("makePick").onclick = async () => {
-  const player = $("playerId").value.trim(); if (!player) return;
-  const d = await api(`/leagues/${leagueId}/draft/pick`, { team_id: onClock, player_id: player });
+  const typed = $("playerId").value.trim(); if (!typed) return;
+  const player = resolvePlayer(typed);
+  let d;
+  try {
+    d = await api(`/leagues/${leagueId}/draft/pick`, { team_id: onClock, player_id: player });
+  } catch (e) {
+    $("draftInfo").innerHTML = `<span class="onclock">${e.message}</span> — pick again.`;
+    return;
+  }
+  renderPool(poolPlayers, new Set(d.drafted || []));
   $("playerId").value = ""; onClock = d.on_clock;
   $("draftInfo").innerHTML = d.status === "complete" ? "Draft complete."
     : `On the clock: <span class="onclock">${teams[onClock]}</span>`;
   $("makePick").disabled = d.status === "complete";
   $("rostersTable").querySelector("tbody").innerHTML =
-    Object.entries(d.rosters).map(([id, r]) => `<tr><td>${teams[id]}</td><td>${r.join(", ")}</td></tr>`).join("");
+    Object.entries(d.rosters).map(([id, r]) => `<tr><td>${teams[id]}</td><td>${rosterNames(r)}</td></tr>`).join("");
 };
 
 $("runBacktest").onclick = async () => {
@@ -169,9 +198,14 @@ $("calcStandings").onclick = async () => {
     const d = await api(`/leagues/${leagueId}/standings`,
       { date_from: $("stFrom").value, date_to: $("stTo").value });
     const rows = Object.entries(d.standings).sort((a, b) => b[1].z_score - a[1].z_score);
-    $("standingsTable").querySelector("tbody").innerHTML = rows.map(([id, v]) =>
-      `<tr><td>${teams[id] || id}</td><td>${v.raw_points}</td><td>${v.z_score}</td><td>${v.percentile}</td></tr>`).join("");
-    log(`Period ${d.period}: ${d.stat_lines} real stat lines scored.`);
+    $("standingsTable").querySelector("tbody").innerHTML = rows.map(([id, v]) => {
+      const detail = (v.players || []).map(r =>
+        `${r.name || r.player_id}: ${r.matched ? r.points + " (" + r.games + "g)" : "no games / unmatched"}`).join("<br>");
+      return `<tr><td>${teams[id] || id}</td><td>${v.raw_points}</td><td>${v.z_score}</td><td>${v.percentile}</td><td>${detail}</td></tr>`;
+    }).join("");
+    const unmatched = rows.flatMap(([, v]) => v.unmatched_player_ids || []);
+    log(`Period ${d.period}: ${d.stat_lines} real stat lines scored.` +
+      (unmatched.length ? ` Unmatched drafted IDs: ${unmatched.join(", ")}` : ""));
   } finally { $("calcStandings").disabled = false; }
 };
 </script>
