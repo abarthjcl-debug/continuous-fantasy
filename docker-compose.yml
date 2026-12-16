@@ -39,6 +39,8 @@ services:
     build:
       context: .
       dockerfile: apps/api/Dockerfile
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-fantasy}:${POSTGRES_PASSWORD:-fantasy}@postgres:5432/${POSTGRES_DB:-continuous_fantasy}
     ports:
       - "127.0.0.1:8001:8000"
     depends_on:
