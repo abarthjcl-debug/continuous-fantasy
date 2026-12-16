@@ -23,6 +23,7 @@ from pydantic import BaseModel
 from apps.api.store import Store
 from continuous_fantasy_scoring.draft import Draft
 from continuous_fantasy_scoring.trades import Trade, execute_trade, validate_trade
+from continuous_fantasy_scoring.waivers import WaiverClaim, process_waivers, rollover_continuous
 from continuous_fantasy_scoring.jobs import league_period_scores
 from continuous_fantasy_scoring.normalization import percentile_display
 
@@ -226,3 +227,48 @@ def list_players(sport: str = "nba", q: str = ""):
             if q.lower() in name.lower()
         ]
     return {"sport": sport, "players": players}
+
+
+class WaiverIn(BaseModel):
+    claims: list[dict]
+    faab_balances: dict[str, float] = {}
+    priority: list[str] = []
+
+
+@app.post("/leagues/{league_id}/waivers")
+def run_waivers(league_id: str, body: WaiverIn):
+    draft = drafts.get(league_id) or _404("draft")
+    claims = [WaiverClaim(**c) for c in body.claims]
+    balances = body.faab_balances or {t: 100.0 for t in draft.team_ids}
+    rosters, balances, winners = process_waivers(
+        claims, draft.rosters(), balances,
+        body.priority or draft.team_ids, max_roster=30,
+    )
+    draft.keepers = rosters
+    draft.picks = []
+    _persist()
+    return {"rosters": rosters, "faab_balances": balances,
+            "winners": [vars(w) for w in winners]}
+
+
+class RolloverIn(BaseModel):
+    season_scores: dict[str, float]
+    keeper_limit: int = 3
+    keeper_choices: dict[str, list[str]] | None = None
+
+
+@app.post("/leagues/{league_id}/rollover")
+def rollover(league_id: str, body: RolloverIn):
+    league = leagues.get(league_id) or _404("league")
+    if league["mode"] != "continuous":
+        raise HTTPException(422, "only continuous leagues roll over; running-period leagues settle")
+    draft = drafts.get(league_id) or _404("draft")
+    try:
+        result = rollover_continuous(
+            draft.rosters(), body.season_scores,
+            keeper_limit=body.keeper_limit, keeper_choices=body.keeper_choices,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return {"keepers": result.keepers, "draft_order": result.draft_order,
+            "archived_standings": result.archived_standings}
