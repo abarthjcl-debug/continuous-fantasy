@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel
 
 from continuous_fantasy_scoring.draft import Draft
+from continuous_fantasy_scoring.trades import Trade, execute_trade, validate_trade
 from continuous_fantasy_scoring.jobs import league_period_scores
 from continuous_fantasy_scoring.normalization import percentile_display
 
@@ -51,6 +52,13 @@ class DraftIn(BaseModel):
 class PickIn(BaseModel):
     team_id: str
     player_id: str
+
+
+class TradeIn(BaseModel):
+    team_a: str
+    team_b: str
+    assets_a: list[str] = []  # player ids A sends
+    assets_b: list[str] = []  # player ids B sends
 
 
 class StandingsIn(BaseModel):
@@ -123,3 +131,33 @@ def standings(league_id: str, body: StandingsIn):
 
 def _404(what: str):
     raise HTTPException(404, f"{what} not found")
+
+
+@app.post("/leagues/{league_id}/trades")
+def propose_trade(league_id: str, body: TradeIn):
+    """Validate and execute a player-for-player trade against draft rosters."""
+    draft = drafts.get(league_id) or _404("draft")
+    rosters = draft.rosters()
+    ownership = {
+        f"player:{player}": team
+        for team, players in rosters.items() for player in players
+    }
+    trade = Trade(
+        team_a=body.team_a, team_b=body.team_b,
+        assets_a=[f"player:{a}" for a in body.assets_a],
+        assets_b=[f"player:{b}" for b in body.assets_b],
+    )
+    try:
+        validate_trade(trade, ownership, {t: len(r) for t, r in rosters.items()}, max_roster=30)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    trade.status = "accepted"
+    new_ownership = execute_trade(trade, ownership)
+    # Apply back onto rosters via picks rewrite: simplest is keeper-style store
+    draft.keepers = {
+        team: [a.split(":", 1)[1] for a, owner in new_ownership.items() if owner == team]
+        for team in draft.team_ids
+    }
+    draft.picks = []
+    draft.status = "complete"
+    return {"status": trade.status, "rosters": draft.rosters()}
