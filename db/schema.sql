@@ -114,3 +114,14 @@ CREATE TABLE raw_payloads (
     payload    JSONB NOT NULL,
     fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Normalized per-player stat lines from adapters (raw_stats keeps source keys
+-- mapped to internal vocabulary; raw_payloads keeps the verbatim source).
+CREATE TABLE stat_lines (
+    sport              sport NOT NULL,
+    player_external_id TEXT NOT NULL,
+    period_id          TEXT NOT NULL,  -- adapter period, e.g. '2026-12-15:2026-12-21'
+    raw_stats          JSONB NOT NULL,
+    fetched_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (sport, player_external_id, period_id)
+);
