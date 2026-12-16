@@ -272,3 +272,21 @@ def rollover(league_id: str, body: RolloverIn):
         raise HTTPException(409, str(exc)) from exc
     return {"keepers": result.keepers, "draft_order": result.draft_order,
             "archived_standings": result.archived_standings}
+
+
+class BacktestIn(BaseModel):
+    date_from: str = "2026-11-18"
+    date_to: str = "2026-12-15"
+    n_teams: int = 8
+    roster_size: int = 10
+
+
+@app.post("/backtest")
+def backtest(body: BacktestIn):
+    """Replay real NBA games through draft + normalization pipeline."""
+    from continuous_fantasy_scoring.backtest import run_backtest
+
+    try:
+        return run_backtest(body.date_from, body.date_to, body.n_teams, body.roster_size)
+    except Exception as exc:  # stats.nba.com timeouts etc.
+        raise HTTPException(502, f"data fetch failed: {exc}") from exc
