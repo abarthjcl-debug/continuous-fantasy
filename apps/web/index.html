@@ -54,7 +54,8 @@ API status: <span id="health">checking…</span> · <a href="/docs">API docs</a>
   <label>Rounds <input id="rounds" type="number" value="3" min="1" max="30"></label>
   <button id="startDraft" disabled>Start snake draft</button>
   <p id="draftInfo" class="muted"></p>
-  <label>Player ID <input id="playerId" placeholder="e.g. lebron-james"></label>
+  <label>Player <input id="playerId" list="playerPool" placeholder="Search players…"></label>
+  <datalist id="playerPool"></datalist>
   <button id="makePick" disabled>Pick for team on the clock</button>
   <table id="rostersTable"><thead><tr><th>Team</th><th>Roster</th></tr></thead><tbody></tbody></table>
 </div>
@@ -83,6 +84,13 @@ async function api(path, body) {
   if (!res.ok) throw new Error(data.detail || res.status);
   return data;
 }
+
+async function loadPlayers() {
+  const d = await (await fetch("/players?sport=nba")).json();
+  $("playerPool").innerHTML = d.players.map(p =>
+    `<option value="${p.external_id}">${p.name} (${p.team} ${p.positions.join("/")})</option>`).join("");
+}
+loadPlayers();
 
 fetch("/health").then(r => r.json()).then(d => $("health").textContent = d.ok ? "online" : "down")
   .catch(() => $("health").textContent = "unreachable");
