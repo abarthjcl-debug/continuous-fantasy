@@ -61,10 +61,12 @@ API status: <span id="health">checking…</span> · <a href="/docs">API docs</a>
 </div>
 
 <div class="card">
-  <h2>4. Standings (raw points → z-score → percentile)</h2>
-  <p class="muted">Enter this period's raw points per team; normalization happens server-side.</p>
-  <div id="pointsInputs"></div>
-  <button id="calcStandings" disabled>Calculate standings</button>
+  <h2>4. Standings (draft rosters × real period)</h2>
+  <p class="muted">Scores your drafted rosters from real NBA games in the period,
+  then normalizes within the league.</p>
+  <label>Period from <input id="stFrom" type="date" value="2026-12-09"></label>
+  <label>Period to <input id="stTo" type="date" value="2026-12-15"></label>
+  <button id="calcStandings">Calculate standings from real games</button>
   <table id="standingsTable"><thead><tr><th>Team</th><th>Raw points</th><th>z-score</th><th>Percentile</th></tr></thead><tbody></tbody></table>
 </div>
 
@@ -126,10 +128,7 @@ $("addTeam").onclick = async () => {
   teams[team.id] = team.name; $("teamName").value = "";
   $("teamsTable").querySelector("tbody").innerHTML =
     Object.entries(teams).map(([id, n]) => `<tr><td>${n}</td><td>${id}</td></tr>`).join("");
-  $("pointsInputs").innerHTML = Object.entries(teams).map(([id, n]) =>
-    `<label>${n} points <input type="number" step="any" data-team="${id}" value="100"></label>`).join("");
   $("startDraft").disabled = Object.keys(teams).length < 2;
-  $("calcStandings").disabled = Object.keys(teams).length < 2;
 };
 
 $("startDraft").onclick = async () => {
@@ -164,12 +163,16 @@ $("runBacktest").onclick = async () => {
 };
 
 $("calcStandings").onclick = async () => {
-  const team_points = {};
-  document.querySelectorAll("#pointsInputs input").forEach(i => team_points[i.dataset.team] = Number(i.value));
-  const s = await api(`/leagues/${leagueId}/standings`, { team_points });
-  const rows = Object.entries(s).sort((a, b) => b[1].z_score - a[1].z_score);
-  $("standingsTable").querySelector("tbody").innerHTML = rows.map(([id, v]) =>
-    `<tr><td>${teams[id]}</td><td>${v.raw_points}</td><td>${v.z_score.toFixed(2)}</td><td>${v.percentile.toFixed(1)}</td></tr>`).join("");
+  if (!leagueId) { log("Create a league and draft first."); return; }
+  $("calcStandings").disabled = true;
+  try {
+    const d = await api(`/leagues/${leagueId}/standings`,
+      { date_from: $("stFrom").value, date_to: $("stTo").value });
+    const rows = Object.entries(d.standings).sort((a, b) => b[1].z_score - a[1].z_score);
+    $("standingsTable").querySelector("tbody").innerHTML = rows.map(([id, v]) =>
+      `<tr><td>${teams[id] || id}</td><td>${v.raw_points}</td><td>${v.z_score}</td><td>${v.percentile}</td></tr>`).join("");
+    log(`Period ${d.period}: ${d.stat_lines} real stat lines scored.`);
+  } finally { $("calcStandings").disabled = false; }
 };
 </script>
 </body>
