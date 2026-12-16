@@ -99,10 +99,13 @@ async function api(path, body) {
 }
 
 const playerByName = {}, playerNameById = {};
+function fold(s) {
+  return s.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+}
 async function loadPlayers() {
   const d = await (await fetch("/players?sport=nba")).json();
   for (const p of d.players) {
-    playerByName[p.name.toLowerCase()] = p.external_id;
+    playerByName[fold(p.name)] = p.external_id;
     playerNameById[p.external_id] = p.name;
   }
   // Search by real name; the pick resolves back to the external ID the
@@ -119,7 +122,10 @@ function renderPool(players, drafted = new Set()) {
     .join("");
 }
 function resolvePlayer(input) {
-  return playerByName[input.toLowerCase()] || input;
+  const key = fold(input);
+  if (playerByName[key]) return playerByName[key];
+  const matches = Object.entries(playerByName).filter(([name]) => name.includes(key));
+  return matches.length === 1 ? matches[0][1] : input;
 }
 function rosterNames(ids) {
   return ids.map(id => playerNameById[id] || id).join(", ");
